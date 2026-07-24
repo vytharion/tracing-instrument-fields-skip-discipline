@@ -1,11 +1,11 @@
-//! Lesson 3 — re-introduce identifiers with `fields(request_id = %req.id, ...)`.
+//! Lesson 4 — derived fields carry context WITHOUT dumping raw payloads.
 //!
-//! The `%` prefix means "record via Display". The `?` prefix means "record
-//! via Debug". For an identifier the difference is huge: `%uuid` records
-//! `550e8400-e29b-41d4-a716-446655440000`, while `?uuid` records
-//! `Uuid("550e8400-...")` — quotes, type name, extra bytes for every
-//! single log line. Cardinality budget matters at the aggregator too:
-//! Debug-formatted UUIDs surprise you with 8x higher label counts.
+//! You want the span to answer "how big was the payload?" and "which tier
+//! of user is this?" without the payload itself ever hitting the log
+//! stream. Do the computation right inside `fields(...)` — the expression
+//! runs once at span open, the result is what gets recorded. Bounded
+//! cardinality (a `usize` byte count, a `&'static str` tier name) beats
+//! unbounded (a raw byte vector, a full user profile).
 
 use tracing::instrument;
 use uuid::Uuid;
@@ -34,13 +34,16 @@ impl Worker {
         }
     }
 
-    /// Handle one request. `%req.id` and `%req.user_id` are recorded via
-    /// Display — no `Uuid("...")` wrapper, no quotes around the integer.
+    /// Handle one request. `payload_bytes` + `tier` are DERIVED at span
+    /// open — the raw payload never appears in the span's field set, only
+    /// its size + a low-cardinality tier tag.
     #[instrument(
         skip(self, req),
         fields(
             request_id = %req.id,
             user_id = %req.user_id,
+            payload_bytes = req.payload.len(),
+            tier = %tier_for(req.user_id),
         ),
     )]
     pub async fn handle(&self, req: IngestRequest) -> Result<usize, WorkerError> {
@@ -75,6 +78,17 @@ pub enum WorkerError {
     EmptyPayload,
 }
 
+/// Bounded-cardinality classifier — three possible values, safe to record
+/// as a span tag. Compare with recording the raw `user_id`, which has as
+/// many distinct values as you have users.
+pub fn tier_for(user_id: u64) -> &'static str {
+    match user_id % 100 {
+        0..=9 => "internal",
+        10..=49 => "free",
+        _ => "paid",
+    }
+}
+
 pub async fn run_demo(worker: &Worker) {
     let req = IngestRequest::new(42, vec![0u8; 512]);
     let _ = worker.handle(req).await;
@@ -106,8 +120,26 @@ mod tests {
             payload: vec![1],
         };
         let _ = w.handle(req).await;
-        // Display formatting — no `Uuid(...)` wrapper, no quotes on 42.
         assert!(logs_contain("550e8400-e29b-41d4-a716-446655440000"));
         assert!(!logs_contain("Uuid("));
+    }
+
+    #[traced_test]
+    #[tokio::test]
+    async fn lesson_4_derived_fields_bounded_cardinality() {
+        let w = Worker::new("secret".into(), 8);
+        let req = IngestRequest::new(53, vec![0u8; 4096]);
+        let _ = w.handle(req).await;
+        assert!(logs_contain("payload_bytes"));
+        assert!(logs_contain("4096"));
+        assert!(logs_contain("tier"));
+        assert!(logs_contain("paid"));
+    }
+
+    #[test]
+    fn tier_classifier_is_bounded() {
+        let seen: std::collections::HashSet<&'static str> =
+            (0..1000u64).map(tier_for).collect();
+        assert!(seen.len() <= 3);
     }
 }
