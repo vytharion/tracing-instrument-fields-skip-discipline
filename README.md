@@ -37,6 +37,36 @@ cargo run --release         # emits one JSON log line per handled request
 
 You should see five green tests and, on `cargo run`, a JSON log line per handled request with fields such as `request_id`, `user_id`, `payload_bytes`, `tier`, and `status`.
 
+## Commit walkthrough
+
+Step through the lessons chronologically. Each commit leaves the tree in a runnable state — `cargo test --release` works at every commit.
+
+| Step | Commit | Description |
+|---|---|---|
+| 0 | [`b70f070`](https://github.com/vytharion/tracing-instrument-fields-skip-discipline/commit/b70f070) | init: project scaffold — Cargo manifest, `.gitignore`, placeholder `Worker`. |
+| 1 | [`4209f84`](https://github.com/vytharion/tracing-instrument-fields-skip-discipline/commit/4209f84) | Lesson 1 — naive `#[instrument]` leaks bearer token and payload. |
+| 2 | [`746858f`](https://github.com/vytharion/tracing-instrument-fields-skip-discipline/commit/746858f) | Lesson 2 — `skip(self, req)` closes the leak. |
+| 3 | [`146b766`](https://github.com/vytharion/tracing-instrument-fields-skip-discipline/commit/146b766) | Lesson 3 — `fields(request_id = %req.id, user_id = %req.user_id)` via Display. |
+| 4 | [`a9cf1af`](https://github.com/vytharion/tracing-instrument-fields-skip-discipline/commit/a9cf1af) | Lesson 4 — derived fields `payload_bytes` + `tier` bound the cardinality. |
+| 5 | [`ac03d96`](https://github.com/vytharion/tracing-instrument-fields-skip-discipline/commit/ac03d96) | Lesson 5 — `field::Empty` + `Span::current().record()` for post-work fields. |
+
+To replay a specific step:
+
+```bash
+git checkout <step-sha>
+cargo test --release
+```
+
+## Repo layout
+
+```
+src/
+  lib.rs        — Worker + IngestRequest + the #[instrument] macro under study
+  main.rs       — binary entrypoint, JSON subscriber setup, demo request
+Cargo.toml      — dependencies pinned (tracing 0.1, tokio 1.40, uuid 1.10)
+tests           — inline in src/lib.rs behind #[cfg(test)] + tracing-test
+```
+
 ## License
 
 MIT.
