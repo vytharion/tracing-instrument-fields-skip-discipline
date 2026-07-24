@@ -1,13 +1,15 @@
-//! Lesson 4 — derived fields carry context WITHOUT dumping raw payloads.
+//! Lesson 5 — `field::Empty` + `Span::current().record(...)` for post-work fields.
 //!
-//! You want the span to answer "how big was the payload?" and "which tier
-//! of user is this?" without the payload itself ever hitting the log
-//! stream. Do the computation right inside `fields(...)` — the expression
-//! runs once at span open, the result is what gets recorded. Bounded
-//! cardinality (a `usize` byte count, a `&'static str` tier name) beats
-//! unbounded (a raw byte vector, a full user profile).
+//! The `payload_bytes` value existed at span open. `status` and
+//! `response_bytes` do not — they are only known after the handler runs.
+//! You still want them on the SAME span (one log line, all context in
+//! place) instead of emitting a second event. The pattern: declare the
+//! field as `field::Empty` in the macro, then call
+//! `tracing::Span::current().record("status", ...)` before the function
+//! returns. The span records the value as its final field, and the
+//! `close` event carries it. No orphan event, no re-scoping.
 
-use tracing::instrument;
+use tracing::{field, instrument, Span};
 use uuid::Uuid;
 
 pub struct Worker {
@@ -34,9 +36,10 @@ impl Worker {
         }
     }
 
-    /// Handle one request. `payload_bytes` + `tier` are DERIVED at span
-    /// open — the raw payload never appears in the span's field set, only
-    /// its size + a low-cardinality tier tag.
+    /// Handle one request. `status` + `response_bytes` are declared
+    /// `field::Empty` at span open and recorded via `Span::current()`
+    /// before return. Every branch (ok, error) records both fields — the
+    /// single span row now carries the full request-response story.
     #[instrument(
         skip(self, req),
         fields(
@@ -44,14 +47,24 @@ impl Worker {
             user_id = %req.user_id,
             payload_bytes = req.payload.len(),
             tier = %tier_for(req.user_id),
+            status = field::Empty,
+            response_bytes = field::Empty,
         ),
     )]
     pub async fn handle(&self, req: IngestRequest) -> Result<usize, WorkerError> {
         tracing::info!("received");
+        let span = Span::current();
         if req.payload.is_empty() {
+            span.record("status", "rejected");
+            span.record("response_bytes", 0_u64);
+            tracing::info!("complete");
             return Err(WorkerError::EmptyPayload);
         }
-        Ok(req.payload.len())
+        let n = req.payload.len();
+        span.record("status", "ok");
+        span.record("response_bytes", n as u64);
+        tracing::info!("complete");
+        Ok(n)
     }
 }
 
@@ -141,5 +154,19 @@ mod tests {
         let seen: std::collections::HashSet<&'static str> =
             (0..1000u64).map(tier_for).collect();
         assert!(seen.len() <= 3);
+    }
+
+    #[traced_test]
+    #[tokio::test]
+    async fn lesson_5_status_recorded_after_handler_runs() {
+        let w = Worker::new("secret".into(), 8);
+        let ok = w.handle(IngestRequest::new(53, vec![0u8; 32])).await;
+        assert_eq!(ok.unwrap(), 32);
+        assert!(logs_contain("status"));
+        assert!(logs_contain("\"ok\""));
+
+        let err = w.handle(IngestRequest::new(53, vec![])).await;
+        assert!(err.is_err());
+        assert!(logs_contain("\"rejected\""));
     }
 }
