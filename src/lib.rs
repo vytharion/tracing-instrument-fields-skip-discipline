@@ -1,22 +1,27 @@
-//! Scaffold — placeholder types before Lesson 1 introduces the handler.
+//! Lesson 1 — naive `#[instrument]` on `Worker::handle`.
 //!
-//! This starting point compiles and exposes just enough public surface for
-//! `main.rs` to link. Each subsequent commit rewrites `Worker::handle` to
-//! demonstrate one span-discipline lesson.
+//! The default macro capture is "record every argument via Debug". That
+//! means `self` (which owns a bearer token) and the raw payload both end
+//! up in the span's field set. Look at a log line from `cargo run` and
+//! you will see the secret and the byte vector.
 
+use tracing::instrument;
 use uuid::Uuid;
 
-/// A stand-in for whatever real work the daemon does.
-///
-/// In production, imagine this owning a database pool, an HTTP client, and
-/// a bearer token used to sign outgoing requests. That mix is exactly why
-/// the span macro needs discipline: the token is a secret, the pool is
-/// noisy under Debug, and none of it belongs in the log stream.
 pub struct Worker {
-    #[allow(dead_code)]
-    bearer_token: String,
-    #[allow(dead_code)]
-    pool_size: usize,
+    pub bearer_token: String,
+    pub pool_size: usize,
+}
+
+impl std::fmt::Debug for Worker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Intentionally derives-like: shows both fields, secret included.
+        // Lesson 1's whole point is that this ends up in the log stream.
+        f.debug_struct("Worker")
+            .field("bearer_token", &self.bearer_token)
+            .field("pool_size", &self.pool_size)
+            .finish()
+    }
 }
 
 impl Worker {
@@ -26,10 +31,20 @@ impl Worker {
             pool_size,
         }
     }
+
+    /// Handle one request. Default `#[instrument]` — no `skip`, no `fields`.
+    /// Every argument gets recorded via Debug.
+    #[instrument]
+    pub async fn handle(&self, req: IngestRequest) -> Result<usize, WorkerError> {
+        tracing::info!("received");
+        if req.payload.is_empty() {
+            return Err(WorkerError::EmptyPayload);
+        }
+        Ok(req.payload.len())
+    }
 }
 
-/// An inbound job. The payload is arbitrary bytes — could be 4 KB, could be
-/// 4 MB. Either way it does not belong in the log record.
+#[derive(Debug)]
 pub struct IngestRequest {
     pub id: Uuid,
     pub user_id: u64,
@@ -46,8 +61,30 @@ impl IngestRequest {
     }
 }
 
-/// Placeholder demo entrypoint. Lesson 1 replaces this with a real handler
-/// call so `cargo run` produces a log line.
-pub async fn run_demo(_worker: &Worker) {
-    tracing::info!("scaffold-only build; no handler wired yet");
+#[derive(Debug, thiserror::Error)]
+pub enum WorkerError {
+    #[error("empty payload rejected")]
+    EmptyPayload,
+}
+
+pub async fn run_demo(worker: &Worker) {
+    let req = IngestRequest::new(42, vec![0u8; 512]);
+    let _ = worker.handle(req).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tracing_test::traced_test;
+
+    #[traced_test]
+    #[tokio::test]
+    async fn lesson_1_naive_instrument_leaks_secret() {
+        let w = Worker::new("secret-abc123".into(), 8);
+        let req = IngestRequest::new(1, vec![1, 2, 3]);
+        let _ = w.handle(req).await;
+        // The default Debug capture puts the token into the span field set,
+        // which shows up in the emitted event. That is the leak.
+        assert!(logs_contain("secret-abc123"));
+    }
 }
