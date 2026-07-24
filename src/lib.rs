@@ -1,9 +1,10 @@
-//! Lesson 1 — naive `#[instrument]` on `Worker::handle`.
+//! Lesson 2 — `skip(self, req)` closes the leak and drops the payload dump.
 //!
-//! The default macro capture is "record every argument via Debug". That
-//! means `self` (which owns a bearer token) and the raw payload both end
-//! up in the span's field set. Look at a log line from `cargo run` and
-//! you will see the secret and the byte vector.
+//! `#[instrument(skip(...))]` tells the macro NOT to record the listed
+//! arguments as span fields. Everything else is still captured via Debug,
+//! but here everything else is nothing — we skipped both `self` and `req`.
+//! The span now has zero contextual fields. That is safe but useless; the
+//! next lesson re-introduces just the identifiers you actually want.
 
 use tracing::instrument;
 use uuid::Uuid;
@@ -32,9 +33,10 @@ impl Worker {
         }
     }
 
-    /// Handle one request. Default `#[instrument]` — no `skip`, no `fields`.
-    /// Every argument gets recorded via Debug.
-    #[instrument]
+    /// Handle one request. `skip(self, req)` prevents the Debug capture of
+    /// the bearer token AND the payload vector. Fields list stays empty
+    /// for now; Lesson 3 introduces `%request_id` + `%user_id`.
+    #[instrument(skip(self, req))]
     pub async fn handle(&self, req: IngestRequest) -> Result<usize, WorkerError> {
         tracing::info!("received");
         if req.payload.is_empty() {
@@ -79,12 +81,14 @@ mod tests {
 
     #[traced_test]
     #[tokio::test]
-    async fn lesson_1_naive_instrument_leaks_secret() {
+    async fn lesson_2_skip_hides_secret_and_payload() {
         let w = Worker::new("secret-abc123".into(), 8);
-        let req = IngestRequest::new(1, vec![1, 2, 3]);
+        let req = IngestRequest::new(1, vec![0xAA, 0xBB, 0xCC]);
         let _ = w.handle(req).await;
-        // The default Debug capture puts the token into the span field set,
-        // which shows up in the emitted event. That is the leak.
-        assert!(logs_contain("secret-abc123"));
+        // With skip(self, req) the span field set is empty and the
+        // captured event never mentions the token nor the byte vector.
+        assert!(!logs_contain("secret-abc123"));
+        assert!(!logs_contain("0xaa"));
+        assert!(logs_contain("received"));
     }
 }
