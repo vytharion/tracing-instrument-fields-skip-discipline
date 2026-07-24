@@ -1,0 +1,17 @@
+[package]
+name = "tracing-instrument-discipline"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+
+[dependencies]
+tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "time", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+uuid = { version = "1.10", features = ["v4"] }
+
+[dev-dependencies]
+tracing-test = "0.2"
+
+[profile.release]
+lto = "thin"

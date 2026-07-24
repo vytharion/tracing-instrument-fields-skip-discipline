@@ -1,0 +1,15 @@
+# Secrets — NEVER COMMIT
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+credentials.json
+service-account*.json
+# macOS clutter
+.DS_Store
+
+# Rust build artefacts
+target/
+**/*.rs.bk
+Cargo.lock.bak
