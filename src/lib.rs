@@ -1,10 +1,11 @@
-//! Lesson 2 — `skip(self, req)` closes the leak and drops the payload dump.
+//! Lesson 3 — re-introduce identifiers with `fields(request_id = %req.id, ...)`.
 //!
-//! `#[instrument(skip(...))]` tells the macro NOT to record the listed
-//! arguments as span fields. Everything else is still captured via Debug,
-//! but here everything else is nothing — we skipped both `self` and `req`.
-//! The span now has zero contextual fields. That is safe but useless; the
-//! next lesson re-introduces just the identifiers you actually want.
+//! The `%` prefix means "record via Display". The `?` prefix means "record
+//! via Debug". For an identifier the difference is huge: `%uuid` records
+//! `550e8400-e29b-41d4-a716-446655440000`, while `?uuid` records
+//! `Uuid("550e8400-...")` — quotes, type name, extra bytes for every
+//! single log line. Cardinality budget matters at the aggregator too:
+//! Debug-formatted UUIDs surprise you with 8x higher label counts.
 
 use tracing::instrument;
 use uuid::Uuid;
@@ -33,10 +34,15 @@ impl Worker {
         }
     }
 
-    /// Handle one request. `skip(self, req)` prevents the Debug capture of
-    /// the bearer token AND the payload vector. Fields list stays empty
-    /// for now; Lesson 3 introduces `%request_id` + `%user_id`.
-    #[instrument(skip(self, req))]
+    /// Handle one request. `%req.id` and `%req.user_id` are recorded via
+    /// Display — no `Uuid("...")` wrapper, no quotes around the integer.
+    #[instrument(
+        skip(self, req),
+        fields(
+            request_id = %req.id,
+            user_id = %req.user_id,
+        ),
+    )]
     pub async fn handle(&self, req: IngestRequest) -> Result<usize, WorkerError> {
         tracing::info!("received");
         if req.payload.is_empty() {
@@ -85,10 +91,23 @@ mod tests {
         let w = Worker::new("secret-abc123".into(), 8);
         let req = IngestRequest::new(1, vec![0xAA, 0xBB, 0xCC]);
         let _ = w.handle(req).await;
-        // With skip(self, req) the span field set is empty and the
-        // captured event never mentions the token nor the byte vector.
         assert!(!logs_contain("secret-abc123"));
         assert!(!logs_contain("0xaa"));
         assert!(logs_contain("received"));
+    }
+
+    #[traced_test]
+    #[tokio::test]
+    async fn lesson_3_display_fields_record_bare_uuid() {
+        let w = Worker::new("secret".into(), 8);
+        let req = IngestRequest {
+            id: Uuid::parse_str("550e8400-e29b-41d4-a716-446655440000").unwrap(),
+            user_id: 42,
+            payload: vec![1],
+        };
+        let _ = w.handle(req).await;
+        // Display formatting — no `Uuid(...)` wrapper, no quotes on 42.
+        assert!(logs_contain("550e8400-e29b-41d4-a716-446655440000"));
+        assert!(!logs_contain("Uuid("));
     }
 }
